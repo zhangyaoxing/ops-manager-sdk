@@ -14,7 +14,7 @@ help:
 	@echo "  recrawl      Crawl all API docs and replace .data/api_docs.json"
 	@echo "  pygen        Generate Python SDK code from .data/normalized_api_docs.json"
 	@echo "  reset        Set statuses for one api_docs.json key to 404: make reset KEY=<key>"
-	@echo "  lint         Run pylint on source and tests"
+	@echo "  lint         Run ruff and pylint on source and tests"
 	@echo "  format-resources  Format all Python files under resources"
 	@echo "  clean        Remove Python build artifacts"
 
@@ -43,6 +43,7 @@ reset:
 	$(VENV_PYTHON) -m ops_manager_sdk.generator reset "$(KEY)"
 
 lint: venv
+	$(VENV_PYTHON) -m ruff check src tests
 	$(VENV_PYTHON) -m pylint src/$(PACKAGE) tests
 
 format-resources: venv

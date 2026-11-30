@@ -1,32 +1,102 @@
 import os
 import re
 import time
-from typing import Any, Optional, Literal
 from datetime import datetime, timezone
+from typing import Any, ClassVar, Literal
+
 import httpx
+from loguru import logger
 from playwright.sync_api import (
     Browser,
+    BrowserContext,
     Locator,
     Page,
     Playwright,
     Response,
-    BrowserContext,
     sync_playwright,
+)
+from playwright.sync_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
-from loguru import logger
 
 from ops_manager_sdk.generator.config import DOCS_VERSION
 from ops_manager_sdk.generator.html_to_markdown import html_to_markdown
 
+DOCS_BASE_URL: str = (
+    f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/"
+)
+"""Prefix shared by every documentation page that describes one API endpoint."""
+
+FRAGMENT_CRAWLERS: list[tuple[str, str]] = [
+    ("create-org-api-key-access-list", "organization_access_lists"),
+    ("/events/get-all", "events"),
+    ("/measures/", "events"),
+    ("/third-party-integration-settings-create/", "integration"),
+    ("/third-party-integration-settings-update/", "integration"),
+    ("/get-all-hosts-in-group/", "get_all_hosts_in_one_project"),
+    ("/get-all-invitations/", "invitations"),
+    ("/automation-status-full/", "automation_status"),
+    ("/update-one-snapshot-schedule-by-cluster-id/", "update_ss"),
+    ("/restorejobs/create-one-restore-job", "create_one_restore_job"),
+]
+"""Crawlers selected by a distinctive fragment of the documentation path."""
+
+EXACT_URL_CRAWLERS: list[tuple[str, str]] = [
+    ("kmip-keys/get-master-key/", "group_id_to_project_id"),
+    ("kmip-keys/rotate-master-key/", "group_id_to_project_id"),
+    ("third-party-integration-settings-create/", "group_id_to_project_id"),
+    ("backup/get-snapshot-schedule/", "group_id_to_project_id"),
+    ("log-collections/log-collections-get-one/", "missing_header_4_cols"),
+    ("performance-advisor/get-slow-queries/", "missing_header_4_cols"),
+    ("performance-advisor/get-suggested-indexes/", "missing_header_4_cols"),
+    ("restorejobs/get-all-restore-jobs-for-one-cluster/", "missing_header_4_cols"),
+    ("global-alerts-get-all/", "missing_header_5_cols"),
+    ("log-collections/log-collections-get-all/", "missing_header_5_cols"),
+    ("usage/create-one-report/", "missing_header_5_cols"),
+    ("diagnostics/get-project-diagnostic-archive/", "missing_header_5_cols"),
+    (
+        "admin/backup/snapshot/filesystemconfigs/get-all-file-system-store-configurations/",
+        "missing_header_5_cols",
+    ),
+    (
+        "admin/backup/snapshot/s3configs/get-all-s3-blockstore-configurations/",
+        "missing_header_5_cols",
+    ),
+    ("clusters/clusters-get-all-key/", "duplicate_base_url"),
+    ("third-party-integration-settings-get-all/", "duplicate_base_url"),
+    ("om-log-collections/om-log-collections-submit/", "server_log_collection"),
+    ("global-alert-configurations-test-one/", "no_base_url"),
+    ("alert-configurations-test-config/", "no_base_url"),
+    ("root/", "root"),
+    ("automation-config/update-automation-config/", "automation"),
+    ("automation-config/update-automation-config-no-secrets/", "automation"),
+]
+"""Crawlers selected by the exact documentation page they handle."""
+
+
+def select_crawler_name(url: str) -> str:
+    """Select the name of the crawler that handles the given documentation URL.
+
+    The documentation is not consistent, so a few pages need a more forgiving or a
+    slightly different extractor. The checks are tried in order and the first match
+    wins: path fragments first, then exact document URLs, then the fallback.
+    """
+    for fragment, crawler_name in FRAGMENT_CRAWLERS:
+        if fragment in url:
+            return crawler_name
+    for document_path, crawler_name in EXACT_URL_CRAWLERS:
+        if url == f"{DOCS_BASE_URL}{document_path}":
+            return crawler_name
+    return "standard"
+
 
 class StandardCrawler:
-    LOCATORS: dict[str, str] = {
+    LOCATORS: ClassVar[dict[str, str]] = {
         "title": "xpath=(//h1)[1]",
         "name": "xpath=(//a[@aria-current='page'])[1]",
         "description": "xpath=(//div[@class='body'])[1]/section[1]/p[1]",
         "base_url": "xpath=(//div[@class='body'])[1]//p[contains(text(), 'Base URL')][1]/code[1]",
-        "endpoints": "xpath=(//h2[contains(text(), 'Resource') or contains(text(), 'Request') or contains(text(), 'Syntax') or contains(text(), 'Endpoint')])[1]/following-sibling::div[contains(@class, 'intro-code-block')]//td",
+        "endpoints": "xpath=(//h2[contains(text(), 'Resource') or contains(text(), 'Request') or contains(text(), 'Syntax') or contains(text(), 'Endpoint')])[1]/following-sibling::div[contains(@class, 'intro-code-block')]//pre",
         "path_params": "xpath=(//h3[contains(text(), 'Path Parameters')])[1]/following-sibling::div[1]/table",
         "query_params": "xpath=(//h3[contains(text(), 'Query Parameters')])[1]/following-sibling::div/table",
         "body_params": "xpath=(//h3[contains(text(), 'Body Parameters')])[1]/following-sibling::div/table",
@@ -68,6 +138,90 @@ class StandardCrawler:
             # name_col = 1
         return name_col, type_col, required_col, desc_col, default_col
 
+    def _parse_param_row(
+        self,
+        param: Locator,
+        columns: tuple[int, int, int, int, int],
+        overrides: tuple[str | None, str | None],
+    ) -> dict[str, Any]:
+        """Extracts one parameter row from the parameter table of the document.
+
+        `overrides` holds the optional (required, type) values that replace whatever the
+        document claims; `page_url` is taken from the row for the debug messages.
+        """
+        required_override, type_override = overrides
+        page_url: str = param.page.url
+        param_name: str = param.locator(f"xpath=./td[{columns[0]}]").inner_text()
+        # In some pages the parameter is surrounded by {}.
+        # The [n] indicates the parameter is an array, which is already known from the type.
+        param_name = param_name.replace("[n]", "").strip("{}")
+        param_type: str = "string"
+        if type_override is not None:
+            param_type = type_override
+        else:
+            param_type_locator = param.locator(f"xpath=./td[{columns[1]}]")
+            if param_type_locator.count() > 0:
+                param_type = param_type_locator.inner_text()
+        # If param_name is one of the following, overwrite the type.
+        # Because some pages have incorrect type for these parameters
+        if param_name in ["pageNum", "itemsPerPage"]:
+            param_type = "number"
+        if param_name in ["envelope", "pretty"]:
+            param_type = "boolean"
+
+        desc_locator: Locator = param.locator(f"xpath=./td[{columns[3]}]")
+        if desc_locator.count() == 0:
+            desc_locator = param.locator(f"xpath=./td[{columns[2]}]")
+        desc: str = (
+            html_to_markdown(desc_locator.inner_html())
+            if desc_locator.count() > 0
+            else "No description."
+        )
+        if (
+            param_name != "envelope"
+            and desc_locator.locator("xpath=(.//table|.//ul)").count() > 0
+        ):
+            # The debug message keeps the parameter on one line.
+            logger.debug(
+                f"Parameter {param_name.replace(chr(10), ' ')} ({page_url}) has a table"
+                " in its description."
+            )
+        if param_type == "object" and "." in param_name:
+            logger.debug(f"Parameter {param_name} ({page_url}) type may be wrong.")
+
+        required: str = (
+            required_override
+            if required_override is not None
+            else self._required_from_document(param, columns[2], desc, param_name)
+        )
+        if "\nrequired" in param_name.lower():
+            param_name = param_name.split("\n")[0]
+        param_name = param_name.replace("\n", "").strip()
+
+        default_locator: Locator = param.locator(f"xpath=./td[{columns[4]}]")
+        default_value: str | None = None
+        if default_locator.count() > 0:
+            default_value = default_locator.inner_text() or None
+        return {
+            "name": param_name,
+            "type": param_type,
+            "required": required,
+            "description": desc,
+            "default": default_value,
+        }
+
+    @staticmethod
+    def _required_from_document(
+        param: Locator, required_col: int, desc: str, param_name: str
+    ) -> str:
+        """Reads the required status of one parameter from the document."""
+        required_locator = param.locator(f"xpath=./td[{required_col}]")
+        if required_locator.count() > 0:
+            return required_locator.inner_text()
+        if "required" in desc.lower() or "required" in param_name.lower():
+            return "Required"
+        return "Optional"
+
     def _get_params(self, params_locator: Locator, **kwargs) -> list[dict[str, Any]]:
         """Extracts parameters from the given locator.
         Args:
@@ -78,95 +232,25 @@ class StandardCrawler:
         Returns:
             A list of dictionaries, each representing a parameter with its name, type, required status, and default value.
         """
-        required_override = kwargs.get("required_override", None)
-        type_override = kwargs.get("type_override", None)
+        overrides = (kwargs.get("required_override"), kwargs.get("type_override"))
         params: list[dict[str, Any]] = []
 
         # In some documents, the parameters are listed in multiple tables instead of one table.
         # So we need to loop through all tables to get the parameters.
         tables: list = params_locator.all()
         for table in tables:
-            name_col, type_col, required_col, desc_col, default_col = self._column_mapping(table)
-            if [name_col, type_col, required_col, desc_col, default_col] == [0, 0, 0, 0, 0]:
-                name_col, type_col, required_col, desc_col, default_col = self._column_mapping(
-                    tables[0]
-                )
-            if [name_col, type_col, required_col, desc_col, default_col] == [0, 0, 0, 0, 0]:
+            columns = self._column_mapping(table)
+            if columns == self.COLUMN_MAPPING:
+                columns = self._column_mapping(tables[0])
+            if columns == self.COLUMN_MAPPING:
                 logger.warning(
                     "Cannot determine column mapping for parameters. Fallback to default mapping."
                 )
-                name_col = 1
-            locators = table.locator("xpath=./tbody/tr").all()
-            for param in locators:
-                param_name: str = param.locator(f"xpath=./td[{name_col}]").inner_text()
-                # In some pages the parameter is surrounded by {}.
-                # The [n] indicates the parameter is an array, which is already known from the type.
-                param_name = param_name.replace("[n]", "").strip("{}")
-                if type_override is not None:
-                    param_type: str = type_override
-                else:
-                    param_type_locator = param.locator(f"xpath=./td[{type_col}]")
-                    if param_type_locator.count() > 0:
-                        param_type = param_type_locator.inner_text()
-                    else:
-                        param_type = "string"
-                # If param_name is one of the following, overwrite the type.
-                # Because some pages have incorrect type for these parameters
-                if param_name in ["pageNum", "itemsPerPage"]:
-                    param_type = "number"
-                if param_name in ["envelope", "pretty"]:
-                    param_type = "boolean"
-
-                desc_locator: Locator = param.locator(f"xpath=./td[{desc_col}]")
-                if desc_locator.count() == 0:
-                    desc_locator = param.locator(f"xpath=./td[{required_col}]")
-                desc: str = (
-                    html_to_markdown(desc_locator.inner_html())
-                    if desc_locator.count() > 0
-                    else "No description."
-                )
-                has_table = desc_locator.locator("xpath=(.//table|.//ul)").count() > 0
-                if has_table and param_name != "envelope":
-                    param_display = param_name.replace("\n", " ")
-                    logger.debug(
-                        f"Parameter {param_display} ({params_locator.page.url}) has a table in its description."
-                    )
-                wrong_type = param_type == "object" and "." in param_name
-                if wrong_type:
-                    logger.debug(
-                        f"Parameter {param_name} ({params_locator.page.url}) type may be wrong."
-                    )
-
-                if required_override is not None:
-                    required: str = required_override
-                else:
-                    required_locator = param.locator(f"xpath=./td[{required_col}]")
-                    if required_locator.count() > 0:
-                        required = required_locator.inner_text()
-                    elif "required" in desc.lower() or "required" in param_name.lower():
-                        required = "Required"
-                    else:
-                        required = "Optional"
-
-                if "\nrequired" in param_name.lower():
-                    param_name = param_name.split("\n")[0]
-                param_name = param_name.replace("\n", "").strip()
-
-                default_locator: Locator = param.locator(f"xpath=./td[{default_col}]")
-                if default_locator.count() > 0:
-                    inner_text = default_locator.inner_text()
-                    default_value: Optional[str] = inner_text if inner_text else None
-                else:
-                    default_value = None
-                params.append(
-                    {
-                        "name": param_name,
-                        "type": param_type,
-                        "required": required,
-                        "description": desc,
-                        "default": default_value,
-                    }
-                )
+                columns = (1, 0, 0, 0, 0)
+            params.extend(
+                self._parse_param_row(param, columns, overrides)
+                for param in table.locator("xpath=./tbody/tr").all()
+            )
         return params
 
     def get_title(self, page: Page) -> str:
@@ -183,8 +267,7 @@ class StandardCrawler:
         if base_url_locator.count() > 0:
             base_url: str = base_url_locator.inner_text()
             base_url = base_url.split("{PORT}")[1].strip()
-            if base_url.endswith("/"):
-                base_url = base_url[:-1]
+            base_url = base_url.removesuffix("/")
             logger.debug(f"Extracted base URL: {base_url} from {page.url}")
             return base_url
         logger.warning(f"No base URL found in document: {page.url}")
@@ -249,13 +332,30 @@ class StandardCrawler:
 
         return "object"
 
+    def _extract_document(self, page: Page, url: str, status: int | None) -> dict[str, Any]:
+        """Extracts the API metadata from an already loaded documentation page."""
+        return {
+            "title": self.get_title(page),
+            "base_url": self.get_base_url(page),
+            "name": self.get_action_name(page),
+            "description": self.get_description(page),
+            "endpoints": self.get_endpoints(page),
+            "path_params": self.get_path_params(page),
+            "query_params": self.get_query_params(page),
+            "body_params": self.get_body_params(page),
+            "body_type": self.get_body_description(page),
+            "capture_time": datetime.now(timezone.utc).isoformat(),
+            "doc_url": url,
+            "status": status,
+        }
+
     def crawl(
         self,
         url: str,
-        wait_until: Optional[
-            Literal["commit", "domcontentloaded", "load", "networkidle"]
-        ] = "domcontentloaded",
-    ) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+        wait_until: (
+            Literal["commit", "domcontentloaded", "load", "networkidle"] | None
+        ) = "domcontentloaded",
+    ) -> tuple[str | None, dict[str, Any] | None]:
         """Fetches the API documentation page and extracts the metadata from it.
         Args:
             url: The API documentation page to crawl.
@@ -264,44 +364,21 @@ class StandardCrawler:
         Returns:
             The resource name and the extracted API documentation.
         """
-        page: Optional[Page] = None
-        status: Optional[int] = 500
+        page: Page | None = None
+        status: int | None = 500
         try:
             page = self.context.new_page()
-            res: Optional[Response] = page.goto(url, wait_until=wait_until)
+            res: Response | None = page.goto(url, wait_until=wait_until)
             status = res.status if res else None
             if status is None or status >= 300 or status < 200:
                 raise httpx.HTTPError(f"Failed to load page with status code: {status}")
 
-            endpoints: list[str] = self.get_endpoints(page)
-            if len(endpoints) == 0:
+            if len(self.get_endpoints(page)) == 0:
                 logger.warning(
                     f"No endpoints found for URL: {url}. Skipping this API documentation."
                 )
                 return None, None
-            title: str = self.get_title(page)
-            base_url: str = self.get_base_url(page)
-            action_name: str = self.get_action_name(page)
-            resource_name: str = self.get_resource_name(page)
-            description: str = self.get_description(page)
-            path_params: list[dict[str, Any]] = self.get_path_params(page)
-            query_params: list[dict[str, Any]] = self.get_query_params(page)
-            body_params: list[dict[str, Any]] = self.get_body_params(page)
-            body_type: str = self.get_body_description(page)
-            return resource_name, {
-                "title": title,
-                "base_url": base_url,
-                "name": action_name,
-                "description": description,
-                "endpoints": endpoints,
-                "path_params": path_params,
-                "query_params": query_params,
-                "body_params": body_params,
-                "body_type": body_type,
-                "capture_time": datetime.now(timezone.utc).isoformat(),
-                "doc_url": url,
-                "status": status,
-            }
+            return self.get_resource_name(page), self._extract_document(page, url, status)
         except (httpx.HTTPError, AttributeError, PlaywrightTimeoutError) as exc:
             logger.error(f"Error processing URL {url}: {exc}")
             if isinstance(exc, PlaywrightTimeoutError):
@@ -454,10 +531,10 @@ class CreateOneRestoreJobCrawler(StandardCrawler):
     def crawl(
         self,
         url: str,
-        wait_until: Optional[
-            Literal["commit", "domcontentloaded", "load", "networkidle"]
-        ] = "networkidle",
-    ) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+        wait_until: (
+            Literal["commit", "domcontentloaded", "load", "networkidle"] | None
+        ) = "networkidle",
+    ) -> tuple[str | None, dict[str, Any] | None]:
         """Crawls the page once the JavaScript on it has finished running.
         The content of this page is rendered asynchronously, so waiting only for
         "domcontentloaded" extracts the metadata before it is present.
@@ -471,7 +548,7 @@ class CreateOneRestoreJobCrawler(StandardCrawler):
 
 
 class CrawlerFactory:
-    crawlers: dict[str, StandardCrawler] = {}
+    crawlers: ClassVar[dict[str, StandardCrawler]] = {}
     playwright: Playwright
     browser: Browser
 
@@ -510,73 +587,6 @@ class CrawlerFactory:
         CrawlerFactory.playwright.stop()
 
     @staticmethod
-    def crawl(original_url: str) -> tuple[Optional[str], Optional[dict[str, Any]]]:
-        url = original_url.lower()
-        if "create-org-api-key-access-list" in url:
-            crawler = CrawlerFactory.crawlers["organization_access_lists"]
-        elif "/events/get-all" in url or "/measures/" in url:
-            crawler = CrawlerFactory.crawlers["events"]
-        elif (
-            "/third-party-integration-settings-create/" in url
-            or "/third-party-integration-settings-update/" in url
-        ):
-            crawler = CrawlerFactory.crawlers["integration"]
-        elif url in [
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/kmip-keys/get-master-key/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/kmip-keys/rotate-master-key/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/third-party-integration-settings-create/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/backup/get-snapshot-schedule/",
-        ]:
-            crawler = CrawlerFactory.crawlers["group_id_to_project_id"]
-        elif url in [
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/log-collections/log-collections-get-one/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/performance-advisor/get-slow-queries/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/performance-advisor/get-suggested-indexes/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/restorejobs/get-all-restore-jobs-for-one-cluster/",
-        ]:
-            crawler = CrawlerFactory.crawlers["missing_header_4_cols"]
-        elif url in [
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/global-alerts-get-all/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/log-collections/log-collections-get-all/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/usage/create-one-report/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/diagnostics/get-project-diagnostic-archive/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/admin/backup/snapshot/filesystemconfigs/get-all-file-system-store-configurations/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/admin/backup/snapshot/s3configs/get-all-s3-blockstore-configurations/",
-        ]:
-            crawler = CrawlerFactory.crawlers["missing_header_5_cols"]
-        elif url in [
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/clusters/clusters-get-all-key/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/third-party-integration-settings-get-all/",
-        ]:
-            crawler = CrawlerFactory.crawlers["duplicate_base_url"]
-        elif "/get-all-hosts-in-group/" in url:
-            crawler = CrawlerFactory.crawlers["get_all_hosts_in_one_project"]
-        elif "/get-all-invitations/" in url:
-            crawler = CrawlerFactory.crawlers["invitations"]
-        elif "/automation-status-full/" in url:
-            crawler = CrawlerFactory.crawlers["automation_status"]
-        elif "/update-one-snapshot-schedule-by-cluster-id/" in url:
-            crawler = CrawlerFactory.crawlers["update_ss"]
-        elif url in [
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/om-log-collections/om-log-collections-submit/"
-        ]:
-            crawler = CrawlerFactory.crawlers["server_log_collection"]
-        elif url in [
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/global-alert-configurations-test-one/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/alert-configurations-test-config/",
-        ]:
-            crawler = CrawlerFactory.crawlers["no_base_url"]
-        elif url in [
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/root/",
-        ]:
-            crawler = CrawlerFactory.crawlers["root"]
-        elif url in [
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/automation-config/update-automation-config/",
-            f"https://www.mongodb.com/docs/ops-manager/{DOCS_VERSION}/reference/api/automation-config/update-automation-config-no-secrets/",
-        ]:
-            crawler = CrawlerFactory.crawlers["automation"]
-        elif "/restorejobs/create-one-restore-job" in url:
-            crawler = CrawlerFactory.crawlers["create_one_restore_job"]
-        else:
-            crawler = CrawlerFactory.crawlers["standard"]
-        return crawler.crawl(original_url)
+    def crawl(original_url: str) -> tuple[str | None, dict[str, Any] | None]:
+        crawler_name = select_crawler_name(original_url.lower())
+        return CrawlerFactory.crawlers[crawler_name].crawl(original_url)

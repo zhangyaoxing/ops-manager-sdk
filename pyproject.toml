@@ -27,6 +27,7 @@ dev = [
   "playwright>=1.58",
   "pytest>=9.0,<10.0",
   "black>=23.0,<24.0",
+  "ruff>=0.16,<1.0",
 ]
 
 [tool.setuptools]
@@ -56,6 +57,31 @@ max-line-length = 100
 
 [tool.pylint.design]
 max-args = 8
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+extend-exclude = ["pyomsdk"]
+
+[tool.ruff.lint]
+select = [
+  "E4",   # import
+  "E7",   # statement
+  "E9",   # runtime
+  "F",    # pyflakes
+  "I",    # isort
+  "UP",   # pyupgrade
+  "RUF",  # ruff-specific
+  "SIM",  # flake8-simplify
+  "PERF", # perflint
+  "FURB", # refurb
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ops_manager_sdk"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "parents"
 
 [tool.mypy]
 plugins = ["pydantic.mypy"]

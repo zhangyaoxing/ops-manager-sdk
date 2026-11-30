@@ -68,6 +68,12 @@ Optional. Use Black to format the generated code:
 make format-resources
 ```
 
+### Lint the Generator Code
+```bash
+make lint
+```
+This runs [ruff](https://docs.astral.sh/ruff/) first and then pylint on `src/` and `tests/`. Ruff reads its settings from `[tool.ruff]` in `pyproject.toml`; the generated SDK under `pyomsdk/` is excluded because it is produced by `make pygen` and linted/documented separately in that repository.
+
 ## Known Issues
 - The API document website has rate limits and sometimes you can't finish crawling all documents and get 403 forbidden. In this case, wait for a few minutes and try again. It will auto retry the failed URLs.
 - The document is not always accurate. Sometimes I have to make reasonable assumptions. For example, the necessity can be missing. In this case the parameter is always marked as `optional`. These problems will be gone when we fix the document.

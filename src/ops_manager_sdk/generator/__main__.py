@@ -5,15 +5,15 @@ import sys
 from typing import Any
 
 from loguru import logger
+
 from ops_manager_sdk.generator.api_resource import APIResource
+from ops_manager_sdk.generator.config import HOME_DIR
 from ops_manager_sdk.generator.pycode_gen import (
     gen_client_code,
-    gen_resources_init_code,
     gen_resource_code,
+    gen_resources_init_code,
 )
-from ops_manager_sdk.generator.config import HOME_DIR
 from ops_manager_sdk.generator.utils import extract_apis, get_sitemap_urls
-
 
 LOG_LEVELS: list[str] = [
     "CRITICAL",
