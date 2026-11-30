@@ -101,7 +101,14 @@ class StandardCrawler:
         "query_params": "xpath=(//h3[contains(text(), 'Query Parameters')])[1]/following-sibling::div/table",
         "body_params": "xpath=(//h3[contains(text(), 'Body Parameters')])[1]/following-sibling::div/table",
         "body_desc": "xpath=(//h3[contains(text(), 'Body Parameters')])[1]/following-sibling::p[1]",
-        "resource": "xpath=//div[@class='body']/div[1]//a[contains(@href, '/reference/api/')]",
+        # The resource name is the last breadcrumb that links to a resource page, for example
+        # ".../reference/api/access-list/" for the "Access List" resource. It must not be read
+        # from the page body: the "Back/Next" navigation there also links to API pages and the
+        # first such link is not the resource of the current page.
+        "resource": (
+            "xpath=(//nav[contains(@class, 'Breadcrumbs')]"
+            "//li/a[contains(@href, '/reference/api/')])[last()]"
+        ),
     }
     COLUMN_MAPPING: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
 
@@ -169,8 +176,11 @@ class StandardCrawler:
         if param_name in ["envelope", "pretty"]:
             param_type = "boolean"
 
+        # Not every parameter table has a "Default" column, and some have no "Necessity"
+        # column either. Missing columns are recorded as 0 by _column_mapping.
         desc_locator: Locator = param.locator(f"xpath=./td[{columns[3]}]")
-        if desc_locator.count() == 0:
+        if desc_locator.count() == 0 and columns[2] != 0:
+            # Some documents put the description in the necessity column.
             desc_locator = param.locator(f"xpath=./td[{columns[2]}]")
         desc: str = (
             html_to_markdown(desc_locator.inner_html())
@@ -239,19 +249,56 @@ class StandardCrawler:
         # So we need to loop through all tables to get the parameters.
         tables: list = params_locator.all()
         for table in tables:
-            columns = self._column_mapping(table)
-            if columns == self.COLUMN_MAPPING:
-                columns = self._column_mapping(tables[0])
-            if columns == self.COLUMN_MAPPING:
-                logger.warning(
-                    "Cannot determine column mapping for parameters. Fallback to default mapping."
-                )
-                columns = (1, 0, 0, 0, 0)
+            columns = self._param_columns(table, tables[0])
             params.extend(
                 self._parse_param_row(param, columns, overrides)
                 for param in table.locator("xpath=./tbody/tr").all()
             )
         return params
+
+    def _param_columns(
+        self, table: Locator, first_table: Locator
+    ) -> tuple[int, int, int, int, int]:
+        """Determine the column positions of name, type, required, description and default.
+
+        The documentation renders the same columns in different orders and sometimes omits
+        one of them, so the header row is authoritative. Tables that have no header row are
+        resolved from their cell count, because a page may contain both a three column path
+        parameter table and a four column query parameter table.
+        """
+        has_header: bool = table.locator("xpath=./thead/tr/th").count() > 0
+        if has_header:
+            return self._column_mapping(table)
+        columns = self._columns_from_cell_count(table)
+        if columns is not None:
+            return columns
+        # Unknown layout: fall back to the first table of the page, then to the crawler default.
+        columns = self._column_mapping(first_table)
+        if columns != self.COLUMN_MAPPING:
+            return columns
+        logger.warning(
+            "Cannot determine column mapping for parameters. Fallback to default mapping."
+        )
+        return (1, 0, 0, 0, 0)
+
+    @staticmethod
+    def _columns_from_cell_count(table: Locator) -> tuple[int, int, int, int, int] | None:
+        """Infer the column positions from the cell count of a table without a header row."""
+        rows = table.locator("xpath=./tbody/tr")
+        if rows.count() == 0:
+            return None
+        cell_count: int = rows.first.locator("xpath=./td").count()
+        layouts: dict[int, tuple[int, int, int, int, int]] = {
+            # name, type, necessity, description, default
+            5: (1, 2, 3, 4, 5),
+            # name, type, description, default
+            4: (1, 2, 0, 3, 4),
+            # name, type, description
+            3: (1, 2, 0, 3, 0),
+            # name, type
+            2: (1, 2, 0, 0, 0),
+        }
+        return layouts.get(cell_count)
 
     def get_title(self, page: Page) -> str:
         title_locator = page.locator(self.LOCATORS["title"])
@@ -276,11 +323,12 @@ class StandardCrawler:
     def get_resource_name(self, page: Page) -> str:
         resource_name_locator = page.locator(self.LOCATORS["resource"])
         if resource_name_locator.count() > 0:
-            resource_name: str = re.sub(
-                r"[^a-zA-Z0-9]", "", resource_name_locator.last.inner_text().title()
-            )
-            logger.debug(f"Extracted resource name: {resource_name} from {page.url}")
-            return resource_name
+            breadcrumb = resource_name_locator.last.inner_text().strip().replace("\n", " ")
+            resource_name: str = re.sub(r"[^a-zA-Z0-9]", "", breadcrumb.title())
+            if resource_name:
+                logger.debug(f"Extracted resource name: {resource_name} from {page.url}")
+                return resource_name
+        logger.warning(f"No resource name found in document: {page.url}")
         return "Root"
 
     def get_action_name(self, page: Page) -> str:
@@ -456,16 +504,18 @@ class IntegrationCrawler(GroupIDtoProjectIDCrawler):
         ]
 
 
+# The tables of these pages used to have no header row and needed a fixed column mapping. The
+# crawler now detects the columns from the header row or, when it is missing, from the cell count.
 class MissingHeader4ColsCrawler(StandardCrawler):
-    COLUMN_MAPPING: tuple[int, int, int, int, int] = (1, 2, 0, 3, 4)
+    pass
 
 
 class MissingHeader5ColsCrawler(StandardCrawler):
-    COLUMN_MAPPING: tuple[int, int, int, int, int] = (1, 2, 3, 4, 5)
+    pass
 
 
 class InvitationsCrawler(StandardCrawler):
-    COLUMN_MAPPING: tuple[int, int, int, int, int] = (1, 2, 3, 4, 0)
+    pass
 
 
 class GetAllHostsInOneProjectCrawler(StandardCrawler):
