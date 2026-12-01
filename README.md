@@ -1,6 +1,6 @@
 # Ops Manager SDK Generator
 
-This tool is used to generate MongoDB Ops Manager SDKs. Currently only Python SDK is done for Ops Manager 8.0.
+This tool is used to generate MongoDB Ops Manager SDKs. Currently only Python SDK is done for Ops Manager 9.0.
 
 ## How Is It Built
 The SDK code is generated based on the [Ops Mananger API document](https://www.mongodb.com/docs/ops-manager/current/api/).
@@ -18,15 +18,15 @@ cp .env.example .env
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `SITEMAP_URL` | `https://www.mongodb.com/docs/ops-manager/v8.0/sitemap-0.xml` | Sitemap used to discover the API documentation pages. |
-| `API_BASE_URL` | `https://www.mongodb.com/docs/ops-manager/v8.0/reference/api/` | Only sitemap entries with this prefix are treated as API documents. |
+| `SITEMAP_URL` | `https://www.mongodb.com/docs/ops-manager/current/sitemap-0.xml` | Sitemap used to discover the API documentation pages. |
+| `API_BASE_URL` | `https://www.mongodb.com/docs/ops-manager/current/reference/api/` | Only sitemap entries with this prefix are treated as API documents. |
 | `HOME_DIR` | `.data` | Directory holding `api_docs.json` and `normalized_api_docs.json`. Relative paths are resolved against the working directory the command starts in. |
 | `EXPIRE_DAYS` | `7` | Number of days after which a crawled API document expires and gets recrawled. |
 | `LOG_LEVEL` | `INFO` | Loguru log level, one of `CRITICAL`, `ERROR`, `WARNING`, `SUCCESS`, `INFO`, `DEBUG`, `TRACE`. |
 | `ENV` | `INFO` | Set to `DEVELOPMENT` to crawl only a few pages per run before stopping. |
 | `FORCE_CRAWL` | `0` | Set to `1`, `true` or `yes` to ignore the cached `api_docs.json` and recrawl everything. |
 
-`SITEMAP_URL` and `API_BASE_URL` are not set in `.env.example`: they default to the documentation version derived from the `[project]` version in `pyproject.toml`, formatted as `v{major}.{minor}` (the examples above assume version `8.0.x`). Bumping the version in `pyproject.toml` therefore retargets the generator at the matching documentation version, and uncommenting the variables in `.env` overrides that.
+`SITEMAP_URL` and `API_BASE_URL` are not set in `.env.example`. They default to the `current` alias of the documentation site, so the generator always follows the newest published documents. The documentation version is the `DOCS_VERSION` constant in `src/ops_manager_sdk/generator/config.py`; changing it (for example to `v9.0`) pins the generator to that versioned documentation, and uncommenting the two variables in `.env` overrides the URLs without touching the code.
 
 Exported environment variables take precedence over `.env`, so `FORCE_CRAWL=1 make crawl` still works.
 
@@ -80,7 +80,7 @@ After crawling the document, you can generate code for Python SDK
 make pygen
 ```
 
-### Formate Generated Code
+### Format Generated Code
 Optional. Use Black to format the generated code:
 ```bash
 make format-resources
