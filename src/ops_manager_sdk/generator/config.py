@@ -60,7 +60,7 @@ def _read_project_version() -> str:
 PROJECT_VERSION: Version = Version.parse(_read_project_version())
 # The documentation is versioned by major and minor only, for example "v9.0".
 # DOCS_VERSION: str = f"v{PROJECT_VERSION.major_version}.{PROJECT_VERSION.minor_version}"
-DOCS_VERSION: str = "current"
+DOCS_VERSION: str = "v8.0"
 
 
 def _get_int_env(name: str, default: int) -> int:
