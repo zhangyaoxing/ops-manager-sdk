@@ -43,11 +43,29 @@ This will crawl the document in the `.data/api_docs.json` which are:
 
 If the crawls are all successful, it will generate a normalized version of the API metadata `.data/normalized_api_docs.json`. The normalized metadata fixes some known issues, and is easier to use for code generation.
 
+The crawl then runs the [crawl checks](#check-the-crawl-result), so a problem such as a resource that ended up empty shows up right away.
+
 ### Recrawl the Documents
 If there are new API endpoints added, or if you simply want to recrawl all the document, use this target:
 ```bash
 make recrawl
 ```
+
+### Check the Crawl Result
+```bash
+make check
+```
+This inspects the crawled data without touching it and reports the problems it finds. `make crawl` and `make recrawl` run it automatically; the command exits with a non-zero status when it finds an issue, so it also works in CI.
+
+The checks live in [`src/ops_manager_sdk/generator/checks.py`](src/ops_manager_sdk/generator/checks.py). Each check is a function that receives a `CrawlSnapshot` and returns the `Issue` objects it found; decorate it with `crawl_check` and it is picked up automatically by `make check` and by the crawl itself:
+
+```python
+@crawl_check("my-check", "What the check guarantees.")
+def check_something(snapshot: CrawlSnapshot) -> list[Issue]:
+    return [Issue(resource=name, message="...") for name in ...]
+```
+
+The built-in `empty-resources` check reports every resource that was seen during the crawl but produced no API entry, which usually means that all its pages failed to load or that the page layout no longer matches the crawler. `failed-documents` and `missing-endpoints` report documents that did not return a successful status or that describe no endpoint.
 
 ### Reset and Crawl
 If you wish to recrawl all documents of a certain resource, use the reset target. It will set the `status` of each document to `404`, so in the next crawl run, the documents can be recrawled.

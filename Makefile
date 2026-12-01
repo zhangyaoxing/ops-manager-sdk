@@ -3,15 +3,16 @@ PACKAGE = ops_manager_sdk
 VENV = .venv
 VENV_PYTHON = $(VENV)/bin/python
 
-.PHONY: help venv install install-dev crawl recrawl pygen reset lint format-resources clean
+.PHONY: help venv install install-dev crawl recrawl check pygen reset lint format-resources clean
 
 help:
 	@echo "Available targets:"
 	@echo "  venv         Create the local virtual environment"
 	@echo "  install      Install runtime dependencies"
 	@echo "  install-dev  Install package with development dependencies"
-	@echo "  crawl        Crawl API docs and write .data/api_docs.json and .data/normalized_api_docs.json"
+	@echo "  crawl        Crawl API docs, write .data/*.json and run the crawl checks"
 	@echo "  recrawl      Crawl all API docs and replace .data/api_docs.json"
+	@echo "  check        Run the crawl checks on the existing .data/api_docs.json"
 	@echo "  pygen        Generate Python SDK code from .data/normalized_api_docs.json"
 	@echo "  reset        Set statuses for one api_docs.json key to 404: make reset KEY=<key>"
 	@echo "  lint         Run ruff and pylint on source and tests"
@@ -29,11 +30,14 @@ install-dev: venv install
 	$(VENV_PYTHON) -m pip install -e .[dev]
 	$(VENV_PYTHON) -m playwright install chromium
 
-crawl:
+crawl: venv
 	$(VENV_PYTHON) -m ops_manager_sdk.generator crawl
 
-recrawl:
+recrawl: venv
 	FORCE_CRAWL=1 $(VENV_PYTHON) -m ops_manager_sdk.generator crawl
+
+check: venv
+	$(VENV_PYTHON) -m ops_manager_sdk.generator check
 
 pygen:
 	$(VENV_PYTHON) -m ops_manager_sdk.generator pygen

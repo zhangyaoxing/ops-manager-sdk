@@ -7,6 +7,11 @@ from typing import Any
 from loguru import logger
 
 from ops_manager_sdk.generator.api_resource import APIResource
+from ops_manager_sdk.generator.checks import (
+    CheckReport,
+    CrawlSnapshot,
+    run_crawl_checks,
+)
 from ops_manager_sdk.generator.config import HOME_DIR
 from ops_manager_sdk.generator.pycode_gen import (
     gen_client_code,
@@ -63,14 +68,43 @@ def _has_failed_docs(api_docs: dict[str, list[dict[str, Any]]]) -> bool:
     return False
 
 
+def _report_checks(report: CheckReport) -> None:
+    """Log the result of the crawl checks."""
+    if report.passed:
+        logger.info(f"Crawl checks passed: {', '.join(report.passed)}.")
+    for check_name, issues in report.issues.items():
+        logger.warning(f"Crawl check {check_name!r} found {len(issues)} issue(s):")
+        for issue in issues:
+            logger.warning(f"  - {issue}")
+    for check_name, error in report.errors.items():
+        logger.error(f"Crawl check {check_name!r} raised {error}")
+
+
+def run_checks(snapshot: CrawlSnapshot | None = None) -> CheckReport:
+    """Run the crawl checks against the crawl output on disk.
+
+    Args:
+        snapshot: Crawl output to inspect. Loaded from HOME_DIR when omitted.
+
+    Returns:
+        The report with the issues of every registered check.
+    """
+    if snapshot is None:
+        snapshot = CrawlSnapshot.load(HOME_DIR)
+    report = run_crawl_checks(snapshot)
+    _report_checks(report)
+    return report
+
+
 def crawl_docs() -> None:
-    """Crawl API documentation, normalize, and write output files."""
+    """Crawl API documentation, check the result and write the output files."""
     try:
         urls = get_sitemap_urls()
         api_docs = extract_apis(urls)
     except Exception:
         logger.warning("Crawl failed — .data/normalized_api_docs.json was not generated.")
         raise
+    run_checks()
     if _has_failed_docs(api_docs):
         logger.warning(
             "Some API docs failed to crawl — skipping .data/normalized_api_docs.json generation. Run `make crawl` again to retry failed docs."
@@ -124,7 +158,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Ops Manager SDK generator")
     parser.add_argument(
         "command",
-        choices=("crawl", "pygen", "reset"),
+        choices=("crawl", "pygen", "reset", "check"),
         help="Generator phase to run.",
     )
     parser.add_argument("key", nargs="?", help="First-level .data/api_docs.json key to reset.")
@@ -142,5 +176,9 @@ if __name__ == "__main__":
         crawl_docs()
     elif args.command == "pygen":
         generate_python_code()
+    elif args.command == "check":
+        check_report = run_checks()
+        if check_report.failed:
+            raise SystemExit(1)
     elif args.command == "reset":
         reset_api_docs_status(args.key)
