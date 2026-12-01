@@ -1,6 +1,7 @@
 import re
-from typing import Any
 from pathlib import Path
+from typing import Any
+
 from jinja2 import Template
 
 CLIENT_TEMPLATE = """
@@ -149,7 +150,8 @@ def gen_client_code(resources: list[tuple[str, str]]) -> None:
 
 def gen_resources_init_code(resources: list[tuple[str, str]]) -> None:
     """Generate the __init__.py code based on the provided resources."""
-    res = resources + [
+    res = [
+        *resources,
         ("integration_settings", "PagerDutyIntegrationSettings"),
         ("integration_settings", "SlackIntegrationSettings"),
         ("integration_settings", "DatadogIntegrationSettings"),

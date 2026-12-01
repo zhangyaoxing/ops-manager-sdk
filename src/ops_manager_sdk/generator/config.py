@@ -6,10 +6,9 @@ root, and fall back to the defaults defined here. This module must not import
 both of them import it, so importing them back would create an import cycle.
 """
 
-from typing import Optional
-from pathlib import Path
-from importlib.metadata import version as distribution_version
 import os
+from importlib.metadata import version as distribution_version
+from pathlib import Path
 
 try:
     import tomllib
@@ -21,11 +20,10 @@ from loguru import logger
 
 from ops_manager_sdk.generator.version import Version
 
-
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[3]
 
 
-def _load_env_file() -> Optional[Path]:
+def _load_env_file() -> Path | None:
     """Load configuration variables from a .env file.
     The project root .env is preferred, the current working directory is used as a
     fallback for installations outside the source tree. Variables that are already
@@ -40,7 +38,7 @@ def _load_env_file() -> Optional[Path]:
     return None
 
 
-ENV_FILE: Optional[Path] = _load_env_file()
+ENV_FILE: Path | None = _load_env_file()
 
 
 def _read_project_version() -> str:
@@ -60,13 +58,14 @@ def _read_project_version() -> str:
 
 
 PROJECT_VERSION: Version = Version.parse(_read_project_version())
-# The documentation is versioned by major and minor only, for example "v8.0".
-DOCS_VERSION: str = f"v{PROJECT_VERSION.major_version}.{PROJECT_VERSION.minor_version}"
+# The documentation is versioned by major and minor only, for example "v9.0".
+# DOCS_VERSION: str = f"v{PROJECT_VERSION.major_version}.{PROJECT_VERSION.minor_version}"
+DOCS_VERSION: str = "current"
 
 
 def _get_int_env(name: str, default: int) -> int:
     """Read an integer configuration variable, falling back to the default value."""
-    raw_value: Optional[str] = os.getenv(name)
+    raw_value: str | None = os.getenv(name)
     if raw_value is None or raw_value.strip() == "":
         return default
     try:

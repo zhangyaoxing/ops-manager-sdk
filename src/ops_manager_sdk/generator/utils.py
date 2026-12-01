@@ -1,12 +1,19 @@
-from typing import Any, Optional
-import os
 import json
-from datetime import datetime, timezone
+import os
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Any
+
 import httpx
 from loguru import logger
 
-from ops_manager_sdk.generator.config import API_BASE_URL, EXPIRE_DAYS, HOME_DIR, SITEMAP_URL
+from ops_manager_sdk.generator.config import (
+    API_BASE_URL,
+    EXPIRE_DAYS,
+    HOME_DIR,
+    SITEMAP_URL,
+)
 from ops_manager_sdk.generator.crawler_factory import CrawlerFactory
 
 
@@ -45,9 +52,9 @@ def _extract_expired_docs(api_docs: dict[str, list[dict[str, Any]]]) -> list[str
     """
     recrawl_urls: list[str] = []
     now = datetime.now(timezone.utc)
-    for _, apis in api_docs.items():
+    for apis in api_docs.values():
         for api in apis:
-            status: Optional[int] = api["status"]
+            status: int | None = api["status"]
             capture_time_str: str = api["capture_time"]
             capture_time = datetime.fromisoformat(capture_time_str)
             if (
@@ -114,7 +121,7 @@ def extract_apis(urls: list[str]) -> dict[str, list]:
     CrawlerFactory.close()
 
     with output_file.open("w", encoding="utf-8") as f:
-        indent: Optional[int] = 4
+        indent: int | None = 4
         json.dump(api_docs, f, ensure_ascii=False, indent=indent)
     return api_docs
 
@@ -140,21 +147,16 @@ def type_mapping(type_str: str) -> str:
     return mapping.get(type_str, "Any")
 
 
-def parse_value(value_str: Optional[str], type_str: str) -> Any:
+def parse_value(value_str: str | None, type_str: str) -> Any:
     """Parse the string value to the appropriate Python type."""
+    if value_str is None or value_str.lower() in ["null", "none"]:
+        return None
     try:
-        if value_str is None or value_str.lower() in ["null", "none"]:
-            return None
-        if type_str == "int":
-            return int(value_str)
-        elif type_str == "float":
-            return float(value_str)
-        elif type_str == "bool":
-            return value_str.lower() == "true"
-        elif type_str == "str":
-            return f'"{value_str}"'
-        else:
-            return value_str
+        # Booleans and strings have their own literal representation.
+        if type_str in ("bool", "str"):
+            return (value_str.lower() == "true") if type_str == "bool" else f'"{value_str}"'
+        converter: Callable[[str], Any] = {"int": int, "float": float}.get(type_str, str)
+        return converter(value_str)
     except (ValueError, AttributeError) as e:
         logger.warning(f"Failed to parse value '{value_str}' as type '{type_str}': {e}")
         return None

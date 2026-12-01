@@ -1,3 +1,11 @@
+def _to_version_part(part: str) -> int:
+    """Convert one dot-separated version part to an integer, defaulting to 0."""
+    try:
+        return int(part)
+    except ValueError:
+        return 0
+
+
 class Version:
     def __init__(self, version_array):
         if not isinstance(version_array, list) or len(version_array) > 4:
@@ -41,12 +49,10 @@ class Version:
     def compatible_with(self, version) -> bool:
         """Check if the given version is compatible with this version."""
         # If the major and minor version are the same, consider compatible
-        if (
+        return (
             self.version_array[0] == version.version_array[0]
             and self.version_array[1] == version.version_array[1]
-        ):
-            return True
-        return False
+        )
 
     def to_compatibility_str(self) -> str:
         return f"{self.version_array[0]}.{self.version_array[1]}"
@@ -82,12 +88,7 @@ class Version:
             Version([4, 4, 0, 0])
         """
         parts = version_str.split(".")
-        version_array = []
-        for part in parts:
-            try:
-                version_array.append(int(part))
-            except ValueError:
-                version_array.append(0)
+        version_array = [_to_version_part(part) for part in parts]
         return Version(version_array)
 
 
